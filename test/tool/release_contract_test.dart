@@ -3,7 +3,6 @@ import 'dart:io';
 import 'package:fl_clash/common/release_asset.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
-import 'package:yaml/yaml.dart';
 
 import '../../tool/package.dart' as package;
 import '../../tool/src/package/context.dart';
@@ -16,23 +15,19 @@ const _version = '0.9.5';
 String _read(String relative) =>
     File(p.join(Directory.current.path, relative)).readAsStringSync();
 
-/// Packages every row of the release matrix in build.yaml the way CI does,
-/// with each file holding its own name, and merges them into [directory].
+// 上游站点和更新器仍覆盖全部平台，独立构造它们需要的完整发布样本。
 Future<void> _writeRelease(String directory) async {
-  final workflow = loadYaml(_read('.github/workflows/build.yaml')) as YamlMap;
-  final rows =
-      (((workflow['jobs'] as YamlMap)['build'] as YamlMap)['strategy']
-              as YamlMap)['matrix']['include']
-          as YamlList;
+  final targets = [
+    (ReleaseOs.android, ReleaseArch.universal),
+    for (final os in [ReleaseOs.linux, ReleaseOs.macos, ReleaseOs.windows])
+      for (final arch in [ReleaseArch.amd64, ReleaseArch.arm64]) (os, arch),
+  ];
   final entries = <ManifestEntry>[];
-  for (final row in rows.cast<YamlMap>()) {
-    final os = ReleaseOs.values.byName(row['platform'] as String);
+  for (final (os, arch) in targets) {
     final context = PackageContext(
       root: Directory.current.path,
       os: os,
-      arch: os == ReleaseOs.android
-          ? ReleaseArch.universal
-          : ReleaseArch.values.byName(row['arch'] as String),
+      arch: arch,
       version: _version,
       channel: 'stable',
       commit: 'c' * 40,
@@ -139,7 +134,7 @@ void main() {
     );
   });
 
-  group('a release built by the CI matrix', () {
+  group('a complete upstream release', () {
     late Directory temp;
 
     setUp(() => temp = Directory.systemTemp.createTempSync('release_contract'));

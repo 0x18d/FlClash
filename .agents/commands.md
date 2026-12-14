@@ -236,9 +236,8 @@ directory, which is also what CI runs; `tool/check_plugins.sh` does not descend 
 `.github/scripts/issue-gate.js` is tested with `node --test .github/scripts/`, against the forms in
 `.github/ISSUE_TEMPLATE/`; no workflow runs it, so run it after changing the script or a form.
 
-Native plugin code under `plugins/*/{linux,macos,windows}` is compiled by the CI `desktop` job, which runs
-`flutter build <platform> --debug` on every branch push, and by the release matrix on a tag; `tool/check_plugins.sh`
-only analyzes and tests the Dart side.
+The `desktop` job checks native Linux plugins with `flutter build linux --debug` on public branch pushes.
+The Android and Linux packages also compile the native code for their targets.
 
 Root `flutter test` only discovers the root package's `test/` directory by default. Include bundled plugin Dart tests by passing paths explicitly, or run `flutter test` from that plugin package directory, or run `bash tool/check_plugins.sh` to analyze and test every plugin package the way CI does. Native plugin tests under platform folders are not run by `flutter test`.
 
@@ -278,8 +277,8 @@ cargo fmt --manifest-path plugins/rust_api/rust/Cargo.toml -- --check
 cargo test --manifest-path plugins/rust_api/rust/Cargo.toml
 ```
 
-The Windows Helper's loopback/session protocol tests are host-independent by default. Windows CI additionally enables its
-service implementation:
+The Windows Helper's loopback/session protocol tests are host-independent by default. To test its service
+implementation on Windows, use the last command below.
 
 ```bash
 cargo fmt --manifest-path services/helper/Cargo.toml -- --check
@@ -287,7 +286,7 @@ cargo test --manifest-path services/helper/Cargo.toml
 cargo test --manifest-path services/helper/Cargo.toml --features windows-service
 ```
 
-The last command requires Windows for meaningful service coverage. CI adds `-- --include-ignored` for the test that
+The last command requires Windows for meaningful service coverage. Add `-- --include-ignored` for the test that
 publishes the Helper's port under `HKLM`; run that only elevated and where no installed Helper matters. Native Android lifecycle edits should at minimum
 compile the modules they touch, with the JDK 17 that CI installs. On macOS the Homebrew `openjdk@17` keg is not
 registered with `java_home`, so export it by prefix:
@@ -352,9 +351,23 @@ the question. Run `cargo` with `CARGO_INCREMENTAL=0` and without a stale `all_pr
 
 CI runs the `rust-core` job in `build.yaml`, and `concord/.github/workflows/ci.yaml` runs Concord's own gate inside the
 Concord repository, with its own `CORE_MAX_BYTES`. The first checks the public `concord-net/concord` submodule out into `concord/` without a token and
-is not a release gate: `upload` does not wait for it.
+runs independently of the two package jobs.
 
-## Changelog And Release
+## Fork packages
+
+Run the `build` workflow on `main` to download packages from the run's Artifacts section.
+Use the base version of the upstream preview when its tag is ahead of `pubspec.yaml`.
+
+```bash
+gh workflow run build.yaml --ref main -f version=0.9.6
+```
+
+Manual runs and `v*` tag pushes package Android arm64-v8a (APK) and Linux amd64 (DEB, RPM, AppImage).
+Each artifact includes a manifest and SHA256SUMS. With no signing secrets configured, Gradle uses
+a debug signature and the `.dev` application ID suffix. A partial signing configuration fails the job.
+The fork uploads to Actions only. The release and distribution steps below describe upstream.
+
+## Upstream Changelog And Release
 
 The changelog is derived from Conventional Commits by `tool/changelog.dart` and written to two committed files:
 `CHANGELOG.md` for readers and `changelog.json` for the renderers. See `.agents/rules.md` for the `Changelog:` trailers
@@ -564,7 +577,7 @@ timelines stuttered in Android WebView; the emblem starts on `#spot` in the hero
 
 `.github/workflows/pages.yaml` deploys it after every successful stable tag build and on pushes to `main` that touch the
 site, in the public repository only; its Pages source has to be set to GitHub Actions once. The file names come from the
-release matrix in `build.yaml`, so a renamed artifact needs the same change in `buildsFor` in `site/assets/app.js`.
+upstream release matrix, so a renamed artifact needs the same change in `buildsFor` in `site/assets/app.js`.
 
 ## Verify
 
@@ -587,26 +600,9 @@ new hook script needs only its test file next to it, not a workflow step.
 
 Run `flutter analyze --no-fatal-infos` before committing; CI runs the same command and fails on a warning or error.
 
-Release builds run only for `v*` tag pushes; pull requests trigger nothing.
-Root analysis excludes `plugins/**`, and root tests do not discover nested
-plugin packages, so parallel jobs validate the rest from their own package
-directories: `plugins` (local Flutter packages and the setup build tool), `android` (JVM unit tests
-for `:common`, `:service` and `:app`, with the Flutter compile tasks excluded
-and the Core built for one ABI), `rust` (both crates), `rust-core` (the Concord
-workspace), and a
-Windows runner for the helper's `windows-service` feature. On branch pushes a
-`desktop` job also compiles a debug build per desktop platform; a tag skips it,
-since its release matrix compiles the same native code. Release builds run only
-in the public repository and start alongside the checks; `upload` publishes
-only once every build and every check job passes. Both macOS packages are built
-on the Apple Silicon runner, the Intel one cross-compiled, because an Intel
-runner takes about four times as long.
-
-A tag runs the checks again for a commit whose branch push already ran them, and
-builds from scratch: the push makes only debug desktop bundles, while a release
-package carries the tag's version, `RELEASE_TAG` and the signing keys. The
-release does not wait on that other run, which would add a way to fail and would
-not publish any sooner, since the checks finish before the slowest build.
+The fork runs checks for the Flutter plugins, Android modules, Rust libraries and Concord on Linux.
+Branch pushes also check the Linux amd64 debug bundle. Manual runs and version tags use the two
+package targets in Fork packages above. Opening a pull request does not trigger a separate run.
 
 `bash tool/check_plugins.sh` is that plugin gate, and CI runs the same script.
 It discovers every `plugins/*/pubspec.yaml`, analyzes each package, and runs
@@ -620,10 +616,7 @@ repository holds 10 GB before evicting the least recently used entries. Every re
 reads from, so `BRANCH_CACHE` turns caching off in tag runs, whose entries would evict what `main` saved. Release
 builds therefore start cold; branch runs, chiefly `main`, keep the caches.
 
-The release matrix has no `Swatinem/rust-cache` even to restore: it could only read what `main` saved, which GitHub
-drops after seven days unused; no job on `main` saves a release build of most of its targets, among them all three ABIs
-of the Android job, which takes longest; entries for every target would not fit beside the others in the 10 GB; and the
-Core's fat LTO link runs again whatever is cached.
+Package jobs build the native release artifacts from scratch. The Core's fat LTO link runs for each target.
 
 - `Swatinem/rust-cache` keys each entry on its `workspaces` and `key`, and the branch jobs save only when
   `BRANCH_CACHE` is on; `desktop` adds a per-platform `key` to get an entry of its own.
