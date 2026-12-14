@@ -2139,8 +2139,9 @@ and step without building, for any platform.
   turned into `.` (GitHub rewrites `+` in asset names), else `<pubspec version>-nightly.<commit date>.<sha7>`. The
   packager refuses a tag that is not `vX.Y.Z` or `vX.Y.Z-pre.N[+M]`, such as an old `-rs.N` one. The form is `setup`
   or `portable` on Windows and absent elsewhere.
-- Each run writes `dist/manifest.json` and `FlClash-<version>-SHA256SUMS`. The release job merges the per-platform
-  runs with `dart run tool/package.dart merge`, checks the result with `check` (Release File Names in `commands.md`),
+- Each run writes `dist/manifest.json` and `FlClash-<version>-SHA256SUMS`. The fork uploads each platform separately.
+  Upstream merges the per-platform runs with `dart run tool/package.dart merge`, checks the result with `check`
+  (Release File Names in `commands.md`),
   and its release notes, Homebrew cask and F-Droid copy read names from the merged manifest.
 - Kept from the fork's patches: package trees normalized to 0755/0644 before `dpkg-deb`, `rpmbuild` and
   `appimagetool` (see Linux Helper below); `dpkg-deb -Zxz`, because the dpkg of UOS and other Debian derivatives

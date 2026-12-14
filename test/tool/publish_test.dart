@@ -221,49 +221,34 @@ void main() {
     });
   });
 
-  YamlMap workflowJobs() {
+  // 本仓库只上传自用安装包，核对实际传给打包工具的架构和产物名称。
+  test('CI packages only Android arm64 and Linux amd64', () {
     final workflow =
         loadYaml(File('.github/workflows/build.yaml').readAsStringSync())
             as YamlMap;
-    return workflow['jobs'] as YamlMap;
-  }
-
-  YamlList releaseSteps() => workflowJobs()['upload']['steps'] as YamlList;
-
-  test('a release waits for every check a push runs', () {
-    final jobs = workflowJobs();
-    final checks = jobs['dart']['if'];
-    final gated = [
-      for (final MapEntry(:key, :value) in jobs.entries)
-        if ((value as YamlMap)['if'] == checks) key,
-    ];
-
-    expect(gated, contains('rust-core'));
-    expect(jobs['upload']['needs'] as YamlList, containsAll(gated));
-  });
-
-  test('a release is announced once its packages are out, and pruned last', () {
-    final steps = [
-      for (final step in releaseSteps()) (step as YamlMap)['name'] as String?,
-    ];
-    int at(String name) {
-      expect(steps, contains(name));
-      return steps.indexOf(name);
-    }
-
-    final announced = at('Post to Telegram');
-    expect(announced, greaterThan(at('Release')));
-    expect(announced, greaterThan(at('Push to Homebrew tap')));
-    expect(announced, greaterThan(at('Push to fdroid repo')));
-    expect(at('Delete superseded prereleases'), steps.length - 1);
-  });
-
-  test('the prune fails when a page of the release list does', () {
-    final prune = releaseSteps().cast<YamlMap>().singleWhere(
-      (step) => step['name'] == 'Delete superseded prereleases',
+    final jobs = workflow['jobs'] as YamlMap;
+    final build = jobs['build'] as YamlMap;
+    final rows = build['strategy']['matrix']['include'] as YamlList;
+    expect(
+      rows.cast<YamlMap>().map((row) => (row['platform'], row['arch'])),
+      unorderedEquals([('android', 'arm64'), ('linux', 'amd64')]),
     );
 
-    expect(prune['run'], contains('gh api --paginate'));
-    expect(prune['shell'], 'bash', reason: 'GitHub adds pipefail to bash');
+    final steps = (build['steps'] as YamlList).cast<YamlMap>();
+    final package = steps.singleWhere(
+      (step) =>
+          (step['run'] as String? ?? '').contains('dart tool/package.dart'),
+    );
+    expect(
+      package['run'],
+      contains(r'${{ matrix.platform }} --arch ${{ matrix.arch }}'),
+    );
+    final upload = steps.singleWhere(
+      (step) => step['uses'] == 'actions/upload-artifact@v4',
+    );
+    expect(
+      upload['with']['name'],
+      r'artifact-${{ matrix.platform }}-${{ matrix.arch }}',
+    );
   });
 }
