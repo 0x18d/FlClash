@@ -384,6 +384,12 @@ hooks:
     final context = _context(ReleaseOs.linux);
     final wmClass = 'StartupWMClass=${context.linuxApplicationId}';
 
+    // Debian 启动器也必须使用 GTK 应用标识，才能匹配任务栏图标。
+    final deb = debFiles(context, context.makeConfig('deb'));
+    expect(
+      deb['usr/share/applications/${context.linuxBinaryName}.desktop'],
+      contains(wmClass),
+    );
     expect(
       rpmDesktopEntry(context, context.makeConfig('rpm')),
       contains(wmClass),

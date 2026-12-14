@@ -16,6 +16,7 @@ void main() {
   late bool isMaximized;
   late bool isFullScreen;
   late bool isMinimized;
+  late bool isAlwaysOnTop;
   late Rect bounds;
 
   setUp(() {
@@ -23,14 +24,20 @@ void main() {
     isMaximized = false;
     isFullScreen = false;
     isMinimized = false;
+    isAlwaysOnTop = false;
     bounds = const Rect.fromLTWH(20, 30, 1000, 800);
     fake = FakeDesktopWindow((call) {
+      // 模拟窗口管理器保存置顶状态，以便验证恢复过程不会改变用户设置。
+      if (call.method == 'setAlwaysOnTop') {
+        isAlwaysOnTop = call.arguments['value'] as bool;
+      }
       return switch (call.method) {
         'isEffectSupported' => true,
         'isVisible' => isVisible,
         'isMaximized' => isMaximized,
         'isFullScreen' => isFullScreen,
         'isMinimized' => isMinimized,
+        'isAlwaysOnTop' => isAlwaysOnTop,
         'getBounds' => bounds,
         _ => null,
       };
@@ -46,12 +53,62 @@ void main() {
   ) async {
     await Window().show();
 
+    // 验证任务栏登记和 Linux 临时置顶都发生在窗口映射之前。
     expect(
       fake.methods,
-      containsAllInOrder(<String>['show', 'focus', 'setSkipTaskbar']),
+      containsAllInOrder(<String>[
+        'setSkipTaskbar',
+        if (Platform.isLinux) 'isAlwaysOnTop',
+        if (Platform.isLinux) 'setAlwaysOnTop',
+        'show',
+        'focus',
+        if (Platform.isLinux) 'setAlwaysOnTop',
+      ]),
     );
+    if (Platform.isLinux) {
+      expect(
+        fake.calls
+            .where((call) => call.method == 'setAlwaysOnTop')
+            .map((call) => call.arguments['value'])
+            .toList(),
+        [true, false],
+      );
+      expect(isAlwaysOnTop, isFalse);
+    }
     await tester.pump(const Duration(seconds: 1));
   });
+
+  // 原有置顶设置必须保留，焦点请求失败时也必须撤销临时置顶。
+  testWidgets('restoring an already pinned Linux window keeps it pinned', (
+    tester,
+  ) async {
+    isAlwaysOnTop = true;
+
+    await Window().show();
+
+    expect(isAlwaysOnTop, isTrue);
+    expect(fake.methods, isNot(contains('setAlwaysOnTop')));
+    await tester.pump(const Duration(seconds: 1));
+  }, skip: !Platform.isLinux);
+
+  test('a failed Linux focus restores the previous pin state', () async {
+    fake.responder = (call) {
+      if (call.method == 'focus') {
+        throw StateError('focus failed');
+      }
+      return call.method == 'isAlwaysOnTop' ? false : null;
+    };
+
+    await expectLater(Window().show(), throwsStateError);
+
+    expect(
+      fake.calls
+          .where((call) => call.method == 'setAlwaysOnTop')
+          .map((call) => call.arguments['value'])
+          .toList(),
+      [true, false],
+    );
+  }, skip: !Platform.isLinux);
 
   test('hide drops the window off the taskbar', () async {
     await Window().hide();
@@ -173,7 +230,15 @@ void main() {
 
     expect(
       fake.methods,
-      containsAllInOrder(<String>['isVisible', 'show', 'setSkipTaskbar']),
+      containsAllInOrder(<String>[
+        'isVisible',
+        'setSkipTaskbar',
+        if (Platform.isLinux) 'isAlwaysOnTop',
+        if (Platform.isLinux) 'setAlwaysOnTop',
+        'show',
+        'focus',
+        if (Platform.isLinux) 'setAlwaysOnTop',
+      ]),
     );
     await tester.pump(const Duration(seconds: 1));
   });

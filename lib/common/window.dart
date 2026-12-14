@@ -209,8 +209,23 @@ class Window implements WindowPort {
   Future<void> toggle() => _visibility.toggle();
 
   Future<void> _showWindow() async {
-    await _turn(true, desktopWindow.show);
-    await desktopWindow.focus();
+    final wasAlwaysOnTop = system.isLinux
+        ? await desktopWindow.isAlwaysOnTop()
+        : false;
+    final needsTemporaryRaise = system.isLinux && !wasAlwaysOnTop;
+    try {
+      // Linux 托盘激活可能被窗口管理器忽略，临时置顶提高恢复到前台的可靠性。
+      if (needsTemporaryRaise) {
+        await desktopWindow.setAlwaysOnTop(true);
+      }
+      await _turn(true, desktopWindow.show);
+      await desktopWindow.focus();
+    } finally {
+      // 只撤销本次临时置顶，保留用户原有的置顶设置。
+      if (needsTemporaryRaise) {
+        await desktopWindow.setAlwaysOnTop(false);
+      }
+    }
   }
 
   Future<void> _hideWindow() => _turn(false, desktopWindow.hide);
@@ -373,8 +388,9 @@ class WindowVisibilityController {
 
   Future<void> _show() async {
     _dockHidePending = false;
-    await _showWindow();
+    // Cinnamon 映射窗口前需要恢复任务栏标志，避免缓存隐藏状态。
     await _setSkipTaskbar(false);
+    await _showWindow();
     _dockSettleTimer?.cancel();
     _dockSettleTimer = dockSettleDuration == Duration.zero
         ? null
