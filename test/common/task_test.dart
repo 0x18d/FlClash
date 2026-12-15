@@ -1268,12 +1268,31 @@ void main() {
   });
 
   group('the tailnet setting', () {
-    Future<YamlMap> build(Tailscale tailscale) async {
+    // 使用与登录故障相同的分组，区分普通查询和 tsnet 的节点查询。
+    const policyKey = 'proxy-server-nameserver-policy';
+    const routedDns = ['https://192.0.2.1/dns-query#RULES'];
+    const splitDns = {
+      'enable': true,
+      'respect-rules': true,
+      'nameserver': routedDns,
+      'proxy-server-nameserver': ['https://dns.example.org/dns-query'],
+    };
+
+    Future<YamlMap> build(
+      Tailscale tailscale, {
+      Map<String, dynamic>? dns,
+      ProfileOverrides overrides = const ProfileOverrides(),
+      String? os,
+    }) async {
       final real = await makeRealProfileTask(
         MakeRealProfileState(
           profilesPath: '/profiles',
           profileId: 12,
+          os: os,
+          keepOverlay: true,
+          overrides: overrides,
           rawConfig: {
+            if (dns != null) 'dns': dns,
             'proxies': [
               {'name': 'node', 'type': 'direct'},
             ],
@@ -1297,7 +1316,9 @@ void main() {
           tailscale: tailscale,
         ),
       );
-      return loadYaml(real.yaml) as YamlMap;
+      final config = loadYaml(real.yaml) as YamlMap;
+      expect(real.overlay?['dns'], config['dns']);
+      return config;
     }
 
     test('off leaves no mesh section and no rule that needs one', () async {
@@ -1325,6 +1346,75 @@ void main() {
         'DOMAIN-SUFFIX,ts.net,TAILSCALE',
         'MATCH,DIRECT',
       ]);
+    });
+
+    // 以实际交给内核的 YAML 为准，控制域名必须使用覆写后的上游，保留节点引导解析。
+    for (final os in ['linux', 'android']) {
+      test('only control uses the overridden DNS on $os', () async {
+        const servers = [
+          'https://192.0.2.2/dns-query#RULES',
+          'https://192.0.2.3/dns-query#RULES&h3=true',
+        ];
+        final config = await build(
+          const Tailscale(enable: true),
+          dns: {...splitDns, policyKey: null},
+          overrides: const ProfileOverrides(
+            dns: Dns(nameserver: servers),
+            dnsOverrideKeys: {DnsOverrideKey.nameserver},
+          ),
+          os: os,
+        );
+
+        expect(config['dns'], {
+          ...splitDns,
+          'nameserver': servers,
+          policyKey: {'controlplane.tailscale.com': servers},
+        });
+      });
+    }
+
+    test('keeps explicit node policies including wildcard matches', () async {
+      const dns = {
+        ...splitDns,
+        policyKey: {
+          '+.tailscale.com': ['192.0.2.4'],
+        },
+      };
+      final config = await build(const Tailscale(enable: true), dns: dns);
+      expect(config['dns'], dns);
+    });
+
+    test('leaves disabled and self-hosted tailnets alone', () async {
+      for (final tailscale in const [
+        Tailscale(),
+        Tailscale(enable: true, controlUrl: 'https://headscale.example.org'),
+      ]) {
+        final config = await build(tailscale, dns: splitDns);
+        expect(config['dns'], splitDns);
+      }
+    });
+
+    // 缺少节点 DNS 时内核会拒绝策略，混用裸上游则会让查询绕过 respect-rules。
+    test('preserves explicit exits and unsplit DNS', () async {
+      for (final dns in [
+        {'enable': true, 'nameserver': routedDns},
+        {
+          'enable': true,
+          'nameserver': routedDns,
+          'proxy-server-nameserver': <String>[],
+        },
+        {
+          ...splitDns,
+          'proxy-server-nameserver': ['192.0.2.4#DIRECT'],
+        },
+        {
+          ...splitDns,
+          'nameserver': [...routedDns, '192.0.2.5'],
+        },
+      ]) {
+        final config = await build(const Tailscale(enable: true), dns: dns);
+        expect(config['dns'], dns);
+      }
     });
   });
 
