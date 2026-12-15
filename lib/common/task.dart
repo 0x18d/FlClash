@@ -419,6 +419,41 @@ void _applyProviders(
   }
 }
 
+void _applyTailscaleControlDns(Map<String, dynamic> dns, Tailscale tailscale) {
+  const controlHost = 'controlplane.tailscale.com';
+  if (!tailscale.enable ||
+      dns['enable'] != true ||
+      (tailscale.controlUrl.isNotEmpty &&
+          Uri.tryParse(tailscale.controlUrl)?.host != controlHost)) {
+    return;
+  }
+
+  // tsnet 用节点 DNS 解析控制域名。保留已有策略和指定出口，避免覆盖通配符或规则集。
+  const policyKey = 'proxy-server-nameserver-policy';
+  final policy = dns[policyKey];
+  if (policy != null && (policy is! Map || policy.isNotEmpty)) {
+    return;
+  }
+  final proxyServers = dns['proxy-server-nameserver'];
+  if (proxyServers is! List ||
+      proxyServers.isEmpty ||
+      proxyServers.any(
+        (server) => server is! String || dnsServerProxies(server).isNotEmpty,
+      )) {
+    return;
+  }
+
+  final servers = dns['nameserver']; // 节点组不继承 respect-rules，裸上游会变成直连。
+  if (servers is List &&
+      servers.isNotEmpty &&
+      servers.every(
+        (server) =>
+            server is String && dnsServerProxies(server).lastOrNull == 'RULES',
+      )) {
+    dns[policyKey] = {controlHost: servers};
+  }
+}
+
 void _applyDnsAndNtp(
   Map<dynamic, dynamic> rawConfig,
   MakeRealProfileState data,
@@ -438,6 +473,7 @@ void _applyDnsAndNtp(
     rawDns,
     overrides.dns.overrideJson(overrides.dnsOverrideKeys),
   );
+  _applyTailscaleControlDns(rawDns, data.tailscale);
   rawConfig['dns'] = rawDns;
   final ntpOverride = overrides.ntp.overrideJson(overrides.ntpOverrideKeys);
   if (ntpOverride.isNotEmpty) {
